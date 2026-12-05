@@ -17,21 +17,35 @@
 - Cleared query caches when the authenticated account or role changes.
 - Restricted Data API lodge columns so government users do not receive owner contact details.
 - Disabled public signup in local Supabase config and limited demo logins to development/explicit demo mode.
+- Added a CLI-generated follow-up migration without editing the original migration files.
+- Added reservations/contact isolation, stay extensions, staff shifts, internal refund/receipt records, expenses, a payment ledger, compliance/audit records, notifications, and private Storage buckets.
+- Added idempotent reservation, extension, refund, receipt, shift, expense, inspection, and internal audit-notice RPCs; added a transactional check-in-with-payment RPC.
+- Wired the Supabase check-in form to the atomic transaction instead of issuing separate check-in and payment requests.
+- Added PostgreSQL-in-WASM tests for migration execution, RLS and grants, cross-lodge/cross-jurisdiction access, reservation overlaps, atomic rollback, idempotency, refunds, shifts, ledger entries, internal receipts, and Storage policies.
+- Connected the receptionist Reservations page to reservation/contact queries and create/cancel RPCs, and connected the Shift page to open/close reconciliation RPCs.
+- Added the SYSTEM_ADMIN role, MFA/AAL2-gated administration RPCs, audit history, account lifecycle controls, and a one-time server-only administrator bootstrap.
+- Added authenticated invitations and verified jurisdiction/institution assignment workflows for System Administrators, plus owner-scoped receptionist provisioning.
+- Added public owner invitation requests, email-confirmation lifecycle handling, owner business applications, private verification document uploads, approval review, and explicit lodge-to-ward mapping.
+- Restricted government visibility to active verified jurisdiction assignments and configured lodge geography; profile text does not grant authorization.
+- Added local Edge Function configuration templates and documented environment-specific invite redirects, secret handling, bootstrap, and owner approval procedures.
+- Added owner document bucket MIME/10 MiB limits and safe deletion only for unregistered applicant uploads.
+- Fixed conditional React Query hooks in `PortalPage`; admin and owner-staff routes now preserve hook ordering without running irrelevant queries.
+- Added focused PGlite coverage for administrator workflows, owner approval and jurisdiction mapping, email activation, scoped government visibility, and private document cleanup.
 
 ## Verification results
-- `npm run typecheck` passed.
-- `npm run lint` passed.
+- `npm run typecheck` passed; `npm run build` also completed TypeScript project checks.
+- `npm run lint` passed after fixing the conditional-hook errors in `PortalPage`.
 - `npm run test` passed: 1 unit test.
-- `npm run build` passed.
+- `npm run test:db` passed: migrations executed in PGlite and selected access-control, MFA, account lifecycle, jurisdiction, storage, and transactional workflows passed.
 - `npm run test:e2e` passed: 3 Playwright tests.
-- `node server.mjs` served the production build on port 8091: `/api/health` returned `ok`, demo mode was false, and `/` returned HTTP 200.
-- `npm audit` returned 0 vulnerabilities.
-- Build completed with a bundle-size advisory and non-fatal Zod comment warnings.
+- `npm run build` passed; third-party Zod comment and bundle-size advisories remain non-fatal.
+- `npm audit --omit=dev` passed with 0 production dependency vulnerabilities.
+- `node server.mjs` health endpoint returned HTTP 200 on port 8091. The default port 8080 was occupied by an unrelated Apache service, so validation used a dedicated port.
 
 ## Integration blockers
-- `supabase db lint --local` could not connect to `127.0.0.1:54322`; Docker is not installed and there is no local PostgreSQL service. SQL migrations and `supabase/tests/security.sql` were not executed.
-- The supplied security SQL test only verifies RLS/grant invariants and an unaffiliated caller. It still needs authenticated cross-role and cross-tenant test users before production.
-- Supabase credentials and institutional configuration are not provided.
+- Docker/Podman and `psql` are unavailable. PGlite validation is not a replacement for applying migrations to a disposable Supabase stack or authorized staging database; Supabase SQL tests, runtime checks, and security advisors remain pending.
+- Edge Functions have not been served or type-checked with Deno. Their integration with Auth email templates, redirect allow-lists, invitation delivery, Storage, and deployed secrets needs staging verification.
+- The active Supabase CLI session cannot access the configured hosted project. No hosted migrations, Edge Functions, or secrets were deployed.
+- Changes remain local and uncommitted; nothing was pushed to GitHub. Previously pasted GitHub and Supabase credentials must be rotated before obtaining fresh authorized access.
 - Official TRA, GePG and mobile-money documentation and credentials are not provided.
-- Production identity verification and signing credentials require authorized setup.
-- The starter migration set does not include reservations, refunds, receipts, shifts, realtime, Edge Functions, or the remaining requested operational schemas.
+- Production identity verification and signing credentials require authorized setup. No official integration, external provider adapter, scheduled job, realtime publication, guest-ID encryption, or production readiness is claimed.

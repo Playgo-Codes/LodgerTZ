@@ -1,33 +1,83 @@
-# LodgeLedger TZ — Supabase backend starter
+# LodgeLedger TZ — Supabase backend
 
-This starter is integrated into the LodgeLedger TZ project. Its ordered SQL migrations are intended for a fresh Supabase project. No live project was changed.
+The ordered migrations add operational records, invitation and account lifecycle controls, MFA-gated administration, owner registration and approval, jurisdiction assignments, audit trails, and private document storage. Migrations have only been tested with the project’s PGlite harness so far. No hosted database has been modified.
 
-## Setup (VS Code PowerShell)
-Install Docker Desktop and Supabase CLI (see https://supabase.com/docs/guides/local-development). From the project root run `supabase init` if no config.toml exists, then `supabase start` and `supabase db reset`. The reset destroys local database data; do not use on a production database. Seed runs locally. For hosted projects use `supabase link --project-ref YOUR_REF` and `supabase db push` after review. Do not seed production.
+## Local Supabase setup
 
-Create users in Supabase Authentication dashboard. Assign profiles using the SQL editor as administrator, replacing the UUID with the actual Auth user ID:
+Install Docker Desktop and the Supabase CLI. From the project root:
 
-```sql
-insert into public.profiles(user_id,role,lodge_id)
-select 'YOUR-AUTH-USER-UUID'::uuid,'RECEPTIONIST',id from public.lodges where license_no='DEMO-001';
--- Owner: use LODGE_OWNER instead, with a different user UUID.
-insert into public.profiles(user_id,role,region,council,ward)
-values ('YOUR-COUNCIL-USER-UUID','COUNCIL_OFFICER','Dar es Salaam','Kinondoni','Sinza');
-insert into public.profiles(user_id,role,region)
-values ('YOUR-TRA-USER-UUID','TRA_OFFICER','Dar es Salaam');
+```powershell
+npx supabase start
+npx supabase db reset
 ```
 
-Use only the publishable/anon key in frontend. Never expose service role keys. Public signup is disabled in local configuration. Use server-assigned profiles, not editable user metadata. RLS controls lodge and geographic scope; owner name and phone columns are not granted to Data API users.
+`db reset` destroys and recreates the local database. Use it only against a disposable local stack. The seed contains fictional records. Do not reset or seed production.
+
+Copy the Edge Function environment template and replace every placeholder:
+
+```powershell
+Copy-Item supabase\functions\.env.example supabase\functions\.env
+npx supabase functions serve
+```
+
+`OWNER_RATE_LIMIT_HMAC_KEY` must be a unique random secret of at least 32 characters. The two invite redirect URLs must point to the app’s `/set-password` route and be allowed in Supabase Auth’s redirect URL configuration. The `.env` file is Git-ignored; never commit actual secrets. For hosted Edge Functions, configure the same named secrets through the Supabase Dashboard or `supabase secrets set`, using environment-specific values.
+
+For frontend Auth, set only `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` in `.env.local`. Never use the service-role or database password in browser code.
+
+## Provision the first System Administrator
+
+Public Auth signup is disabled. Bootstrap the first System Administrator with the server-side script; do not insert an admin profile manually. Use a verified email address and a trusted `/set-password` redirect. In PowerShell, set the following only in the current process or an approved secret manager:
+
+```powershell
+$env:SUPABASE_URL = 'https://YOUR_PROJECT_REF.supabase.co'
+$env:SUPABASE_SERVICE_ROLE_KEY = '<server-only secret>'
+$env:ADMIN_EMAIL = 'admin@example.com'
+$env:ADMIN_FULL_NAME = 'Authorized Administrator'
+$env:ADMIN_INVITE_REDIRECT_URL = 'https://YOUR_APP_HOST/set-password'
+npm run bootstrap:system-admin -- --invite
+```
+
+Complete the emailed invitation and verify the email. Then set the returned Auth user ID and run:
+
+```powershell
+$env:ADMIN_USER_ID = '<verified Auth user UUID>'
+npm run bootstrap:system-admin -- --activate
+```
+
+The bootstrap RPC is one-time and executable only by `service_role`; it checks the verified Auth email, writes an audit record, and does not create a password. Sign in, enroll TOTP MFA, and verify AAL2 before using `/admin`. Rotate any credentials that have been pasted into a chat or committed.
+
+## Owner registration and staff provisioning
+
+1. Configure the `owner-registration` and `admin-provision-user` Edge Function secrets and deploy those functions only after migration review and staging validation.
+2. Applicants use `/register`; the public function rate-limits hashed email/network identifiers and sends an invitation without exposing whether an account exists.
+3. Invitees set a password at `/set-password`. Auth email confirmation activates eligible invited staff accounts; owner accounts remain pending until business documents and a lodge application are reviewed.
+4. Owners submit lodge details and upload a business license and TIN certificate. Documents are private, limited to 10 MiB and PDF/PNG/JPEG, and accessible only to the applicant and active System Administrators.
+5. Before owner approval, an Administrator must create the region → district → council → ward hierarchy. The approval RPC requires both documents to be verified and the application’s location to exactly match an active ward.
+6. Existing lodges must be explicitly mapped to a matching active ward before jurisdiction-scoped officers can see them. Profile `region`/`council` text alone grants no government access.
+7. Administrators create and verify government institutions, register active TRA offices, and invite officers through the Admin portal. Council and TRA scope comes only from active, verified assignments. Owners can invite or suspend receptionists for their own active lodges.
+
+Do not fabricate official institutional details or claim TRA/GePG integrations. The application stores no government submission result.
 
 ## RPC contract
 `check_in` accepts p_room, p_name, p_phone, p_id_type, p_id_number, p_residence, p_nationality, p_purpose, p_nights, p_request (UUID idempotency key). Returns stay UUID.
+`check_in_with_payment` wraps check-in and an optional first payment in one database transaction.
 `record_payment` accepts p_stay, p_amount (integer TZS), p_method, p_request. Returns payment UUID.
 `check_out` accepts p_stay. `mark_clean` accepts p_room.
+`create_reservation` and `cancel_reservation` manage receptionist reservations with room locking and overlap checks. Reservation contact details are readable only by the assigned receptionist.
+`extend_stay` records an idempotent extension and rejects overlapping reservations or stays.
+`request_refund` creates an internal request; `authorize_refund` requires the lodge owner. Neither function sends money or confirms provider settlement.
+`create_internal_receipt` creates internal receipt metadata only; it is not an official fiscal receipt.
+`open_staff_shift` and `close_staff_shift` create a receptionist's shift and reconcile cash payments recorded during that shift.
+`record_expense` writes a lodge-owner expense and an immutable ledger entry.
+`calculate_municipal_levy` only uses a rate explicitly marked verified and accompanied by a legal source. No rates are seeded or hardcoded.
+`create_inspection`, `create_audit_notice` and `mark_notification_read` are internal records only; they do not represent official government submissions or notices.
 `dashboard` accepts p_from and p_to ISO timestamps (exclusive end). Returns authorized aggregate rows. Booked turnover and booked nights are attributed to check-in date, not accrued revenue. Cash collected includes all payment methods.
 `submit_return` accepts p_lodge, p_period (first day of month), p_turnover. Creates internal declaration only, not government submission.
 
 ## Verification
-Run `psql` against the local database with `-v ON_ERROR_STOP=1 -f supabase/tests/security.sql` as postgres. Use the database URL shown by `supabase status`. Add authenticated cross-role tests before production. Run database advisors and review grants. The Supabase CLI is available in this environment, but Docker/PostgreSQL are unavailable, so migrations and SQL tests have NOT been executed. Migration filenames were assigned manually.
+
+Run `npm run test:db` for migration execution and selected RLS, MFA, account lifecycle, jurisdiction, and transactional RPC checks in PGlite. Then run the unit, typecheck, lint, build and E2E scripts in the root README. PGlite is not the Supabase runtime: when Docker is available, apply migrations to a disposable local stack, run the SQL tests and Supabase security advisors, and inspect migration history. Do not use database reset on a hosted project.
 
 ## Scope and limitations
-Core transactional starter: 11 tables, 6 public RPCs, private authorization helper, 6 fictional lodges and 60 rooms. The frontend is wired for Supabase password authentication, profile role assignment, room listing, guest check-in, payments, checkout, cleaning, lodge directories and aggregate dashboards. Other operations remain demo-only or unimplemented. No official tax rates, EFD, GePG, Edge Functions, refunds, reservations, fiscal receipts, audit notice issuance, realtime subscriptions or production deployment. Guest ID fields are access-restricted but not field-encrypted. Owner receives stay/payment records without direct guest identity access. Council and TRA receive aggregate occupancy via dashboard. Further jurisdiction modeling, statutory verification, privacy review, retention, receipt generation, and complete authorization tests are required. Do not use real guest data until these gaps are resolved.
+
+The package includes two Edge Function sources, SQL migrations and a PGlite security/workflow test. Edge Functions have not been served locally because Docker/Podman is unavailable. SQL has not been applied to a real Supabase local or staging project; security advisors and hosted migration deployment have not run. The active CLI session cannot access the linked hosted project. No realtime publication, scheduled jobs, official TRA/GePG integrations, fiscal receipt submission, external payment settlement, guest-ID encryption, or production readiness is claimed. Preserve this distinction in release notes. Do not use real guest or government records until authorized staging validation, security review, privacy/retention controls, and credential rotation are complete.

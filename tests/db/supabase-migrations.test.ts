@@ -1,0 +1,695 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { PGlite } from '@electric-sql/pglite'
+
+const ids = {
+  lodgeOne: '10000000-0000-4000-8000-000000000001',
+  lodgeTwo: '10000000-0000-4000-8000-000000000002',
+  roomOne: '20000000-0000-4000-8000-000000000001',
+  roomTwo: '20000000-0000-4000-8000-000000000002',
+  roomOtherLodge: '20000000-0000-4000-8000-000000000003',
+  roomAtomicFailure: '20000000-0000-4000-8000-000000000004',
+  receptionist: '30000000-0000-4000-8000-000000000001',
+  owner: '30000000-0000-4000-8000-000000000002',
+  council: '30000000-0000-4000-8000-000000000003',
+  tra: '30000000-0000-4000-8000-000000000004',
+  admin: '30000000-0000-4000-8000-000000000005',
+  ownerApplicant: '30000000-0000-4000-8000-000000000006',
+  assignedCouncil: '30000000-0000-4000-8000-000000000007',
+  invitedOfficer: '30000000-0000-4000-8000-000000000008',
+  unverifiedOwner: '30000000-0000-4000-8000-000000000009'
+}
+
+describe('Supabase migrations and access controls', () => {
+  let database: PGlite
+
+  beforeAll(async () => {
+    database = new PGlite()
+    await database.exec(`
+      create role anon nologin;
+      create role authenticated nologin;
+      create role service_role nologin bypassrls;
+      create schema auth;
+      create table auth.users(
+        id uuid primary key,
+        email text unique,
+        email_confirmed_at timestamptz
+      );
+      create function auth.uid() returns uuid language sql stable as $$
+        select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+      $$;
+      create function auth.jwt() returns jsonb language sql stable as $$
+        select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb
+      $$;
+      grant usage on schema auth to anon, authenticated;
+      grant execute on function auth.uid() to anon, authenticated;
+      grant execute on function auth.jwt() to anon, authenticated;
+      create schema storage;
+      grant usage on schema storage to authenticated;
+      create table storage.buckets(
+        id text primary key,
+        name text unique not null,
+        public boolean not null default false,
+        file_size_limit bigint,
+        allowed_mime_types text[]
+      );
+      create table storage.objects(
+        id uuid primary key default gen_random_uuid(),
+        bucket_id text not null,
+        name text not null,
+        owner_id uuid
+      );
+      alter table storage.objects enable row level security;
+      grant select, insert, delete on storage.objects to authenticated;
+      create function storage.foldername(p_name text) returns text[]
+      language sql immutable as $$
+        select regexp_split_to_array(p_name, '/')
+      $$;
+    `)
+
+    const migrations = [
+      '20261205000100_core.sql',
+      '20261205000200_security.sql',
+      '20261205000300_operations.sql',
+      '20261205171600_lodging_operations.sql',
+      '20261205174654_system_admin_role.sql',
+      '20261205174719_system_admin_platform.sql'
+    ]
+    for (const migration of migrations) {
+      const source = await readFile(join(process.cwd(), 'supabase', 'migrations', migration), 'utf8')
+      await database.exec(source)
+    }
+
+    await database.exec(`
+      insert into public.lodges(id,name,owner_name,region,district,council,ward,tin,license_no) values
+        ('${ids.lodgeOne}','Test Lodge','Test Owner','Test Region','Test District','Test Council','Central','900-111-001','TEST-001'),
+        ('${ids.lodgeTwo}','Other Lodge','Other Owner','Other Region','Other District','Other Council','North','900-111-002','TEST-002');
+      insert into public.rooms(id,lodge_id,number,room_type,rate) values
+        ('${ids.roomOne}','${ids.lodgeOne}','101','Single',1000),
+        ('${ids.roomTwo}','${ids.lodgeOne}','102','Double',1000),
+        ('${ids.roomOtherLodge}','${ids.lodgeTwo}','101','Single',1000),
+        ('${ids.roomAtomicFailure}','${ids.lodgeOne}','103','Single',1000);
+      insert into auth.users(id,email,email_confirmed_at) values
+        ('${ids.receptionist}','reception@example.test',now()),
+        ('${ids.owner}','owner@example.test',now()),
+        ('${ids.council}','council@example.test',now()),
+        ('${ids.tra}','tra@example.test',now()),
+        ('${ids.admin}','admin@example.test',now()),
+        ('${ids.ownerApplicant}','pending@example.test',now()),
+        ('${ids.assignedCouncil}','assigned-council@example.test',now());
+      insert into public.profiles(user_id,role,lodge_id,email,email_verified) values
+        ('${ids.receptionist}','RECEPTIONIST','${ids.lodgeOne}','reception@example.test',true),
+        ('${ids.owner}','LODGE_OWNER','${ids.lodgeOne}','owner@example.test',true);
+      insert into public.profiles(user_id,role,region,council,email,email_verified) values
+        ('${ids.council}','COUNCIL_OFFICER','Test Region','Test Council','council@example.test',true);
+      insert into public.profiles(user_id,role,region,email,email_verified) values
+        ('${ids.tra}','TRA_OFFICER','Test Region','tra@example.test',true);
+      insert into public.profiles(user_id,role,lodge_id,account_status,email,email_verified,full_name) values
+        ('${ids.ownerApplicant}','LODGE_OWNER',null,'PENDING_APPROVAL','pending@example.test',true,'Pending Owner');
+      insert into public.profiles(user_id,role,region,council,district) values
+        ('${ids.assignedCouncil}','COUNCIL_OFFICER','Test Region','Test Council','Test District');
+      insert into public.lodge_memberships(lodge_id,user_id,membership_role,assigned_by) values
+        ('${ids.lodgeOne}','${ids.receptionist}','RECEPTIONIST','${ids.receptionist}'),
+        ('${ids.lodgeOne}','${ids.owner}','LODGE_OWNER','${ids.owner}');
+      insert into public.geographic_jurisdictions(id,level,name) values
+        ('60000000-0000-4000-8000-000000000001','REGION','Test Region'),
+        ('60000000-0000-4000-8000-000000000002','REGION','Other Region');
+      insert into public.geographic_jurisdictions(id,parent_id,level,name) values
+        ('60000000-0000-4000-8000-000000000005','60000000-0000-4000-8000-000000000001','DISTRICT','Test District'),
+        ('60000000-0000-4000-8000-000000000006','60000000-0000-4000-8000-000000000002','DISTRICT','Other District');
+      insert into public.geographic_jurisdictions(id,parent_id,level,name) values
+        ('60000000-0000-4000-8000-000000000003','60000000-0000-4000-8000-000000000005','COUNCIL','Test Council'),
+        ('60000000-0000-4000-8000-000000000004','60000000-0000-4000-8000-000000000006','COUNCIL','Other Council');
+      insert into public.geographic_jurisdictions(id,parent_id,level,name) values
+        ('60000000-0000-4000-8000-000000000007','60000000-0000-4000-8000-000000000003','WARD','Central'),
+        ('60000000-0000-4000-8000-000000000008','60000000-0000-4000-8000-000000000004','WARD','North');
+      update public.lodges set jurisdiction_id = '60000000-0000-4000-8000-000000000007'
+      where id = '${ids.lodgeOne}';
+      update public.lodges set jurisdiction_id = '60000000-0000-4000-8000-000000000008'
+      where id = '${ids.lodgeTwo}';
+      insert into public.government_institutions(id,name,institution_type,verified) values
+        ('70000000-0000-4000-8000-000000000001','Test Council Office','COUNCIL',true);
+      insert into public.government_officer_assignments(
+        user_id,institution_id,jurisdiction_id,employee_number,job_title,active
+      ) values (
+        '${ids.council}','70000000-0000-4000-8000-000000000001',
+        '60000000-0000-4000-8000-000000000003','EMP-1','Council Officer',true
+      );
+      insert into public.tra_offices(id,name,region) values
+        ('80000000-0000-4000-8000-000000000001','Test TRA Office','Test Region');
+      insert into public.tra_officer_assignments(
+        user_id,office_id,jurisdiction_id,employee_number,job_title,active
+      ) values (
+        '${ids.tra}','80000000-0000-4000-8000-000000000001',
+        '60000000-0000-4000-8000-000000000001','TRA-1','Tax Officer',true
+      );
+      insert into auth.users(id,email) values
+        ('${ids.invitedOfficer}','invited-officer@example.test');
+      insert into public.profiles(user_id,role,region,account_status,email,full_name,created_by) values
+        ('${ids.invitedOfficer}','TRA_OFFICER','Test Region','PENDING_VERIFICATION',
+          'invited-officer@example.test','Invited Officer','${ids.owner}');
+      insert into public.user_invitations(
+        auth_user_id,email,intended_role,created_by,idempotency_key,request_fingerprint,expires_at
+      ) values (
+        '${ids.invitedOfficer}','invited-officer@example.test','TRA_OFFICER','${ids.owner}',
+        '90000000-0000-4000-8000-000000000001',repeat('a',64),now() + interval '7 days'
+      );
+      update auth.users set email_confirmed_at = now() where id = '${ids.invitedOfficer}';
+      insert into auth.users(id,email) values
+        ('${ids.unverifiedOwner}','new-owner@example.test');
+      insert into public.profiles(user_id,role,account_status,email,full_name,created_by) values
+        ('${ids.unverifiedOwner}','LODGE_OWNER','PENDING_VERIFICATION',
+          'new-owner@example.test','New Owner','${ids.owner}');
+      update auth.users set email_confirmed_at = now() where id = '${ids.unverifiedOwner}';
+    `)
+  }, 30_000)
+
+  afterAll(async () => {
+    await database.close()
+  })
+
+  it('enforces tenant boundaries and makes core financial workflows idempotent', async () => {
+    const privileges = await database.query<{
+      anon_read: boolean
+      authenticated_write: boolean
+      anon_rpc: boolean
+      owner_name: boolean
+      lodge_phone: boolean
+    }>(`
+      select
+        has_table_privilege('anon','public.reservations','SELECT') as anon_read,
+        has_table_privilege('authenticated','public.reservations','INSERT') as authenticated_write,
+        has_function_privilege('anon','public.create_reservation(uuid,text,text,timestamptz,timestamptz,uuid)','EXECUTE') as anon_rpc,
+        has_column_privilege('authenticated','public.lodges','owner_name','SELECT') as owner_name,
+        has_column_privilege('authenticated','public.lodges','phone','SELECT') as lodge_phone
+    `)
+    expect(privileges.rows[0]).toEqual({
+      anon_read: false,
+      authenticated_write: false,
+      anon_rpc: false,
+      owner_name: false,
+      lodge_phone: false
+    })
+
+    await database.exec('set role service_role')
+    const bootstrapped = await database.query<{ user_id: string }>(`
+      select public.bootstrap_system_admin(
+        '${ids.admin}', 'admin@example.test', 'Test Administrator'
+      ) as user_id
+    `)
+    expect(bootstrapped.rows[0].user_id).toBe(ids.admin)
+    await database.exec('reset role')
+    const bootstrapAccess = await database.query<{ authenticated_can_bootstrap: boolean }>(`
+      select has_function_privilege(
+        'authenticated',
+        'public.bootstrap_system_admin(uuid,text,text)',
+        'EXECUTE'
+      ) as authenticated_can_bootstrap
+    `)
+    expect(bootstrapAccess.rows[0].authenticated_can_bootstrap).toBe(false)
+
+    const rls = await database.query<{ count: number }>(`
+      select count(*)::int as count
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public'
+        and c.relname in (
+          'staff_members','reservations','reservation_contacts','stay_extensions','room_tasks',
+          'payment_adjustments','refunds','receipts','staff_shifts','expenses','revenue_ledger',
+          'municipal_levy_assessments','municipal_levy_collections','compliance_records',
+          'audit_notices','notifications','lodge_documents'
+        )
+        and c.relrowsecurity
+    `)
+    expect(rls.rows[0].count).toBe(17)
+    const adminRls = await database.query<{ count: number }>(`
+      select count(*)::int as count
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public'
+        and c.relname in (
+          'geographic_jurisdictions','government_institutions','government_officer_assignments',
+          'tra_offices','tra_officer_assignments','lodge_ownership','lodge_memberships',
+          'permissions','role_permissions','user_permissions','user_invitations',
+          'owner_registration_applications','business_verification_documents','approval_history',
+          'account_suspension_history','application_settings','feature_flags','platform_announcements',
+          'notification_templates','system_health_events','administrative_audit_logs',
+          'system_admin_grant_requests','bootstrap_records'
+        )
+        and c.relrowsecurity
+    `)
+    expect(adminRls.rows[0].count).toBe(23)
+
+    const publicBuckets = await database.query<{ count: number }>(`
+      select count(*)::int as count from storage.buckets where public
+    `)
+    expect(publicBuckets.rows[0].count).toBe(0)
+    const registrationBucket = await database.query<{
+      public: boolean
+      file_size_limit: string
+      allowed_mime_types: string[]
+    }>(`
+      select public, file_size_limit::text, allowed_mime_types
+      from storage.buckets where id = 'owner-registration-documents'
+    `)
+    expect(registrationBucket.rows[0]).toEqual({
+      public: false,
+      file_size_limit: '10485760',
+      allowed_mime_types: ['application/pdf', 'image/png', 'image/jpeg']
+    })
+    const verifiedInvite = await database.query<{
+      account_status: string
+      email_verified: boolean
+      invitation_status: string
+    }>(`
+      select p.account_status, p.email_verified, i.status as invitation_status
+      from public.profiles p
+      join public.user_invitations i on i.auth_user_id = p.user_id
+      where p.user_id = $1
+    `, [ids.invitedOfficer])
+    expect(verifiedInvite.rows[0]).toEqual({
+      account_status: 'ACTIVE',
+      email_verified: true,
+      invitation_status: 'ACCEPTED'
+    })
+    const verifiedOwner = await database.query<{
+      account_status: string
+      email_verified: boolean
+    }>(`
+      select account_status, email_verified from public.profiles where user_id = $1
+    `, [ids.unverifiedOwner])
+    expect(verifiedOwner.rows[0]).toEqual({
+      account_status: 'PENDING_APPROVAL',
+      email_verified: true
+    })
+
+    await database.exec('set role authenticated')
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.receptionist])
+    const shift = await database.query<{ id: string }>(`
+      select public.open_staff_shift(100, '40000000-0000-4000-8000-000000000001') as id
+    `)
+
+    const reservationIn = new Date(Date.now() + 30 * 86_400_000).toISOString()
+    const reservationOut = new Date(Date.now() + 33 * 86_400_000).toISOString()
+    const reservationSql = `
+      select public.create_reservation(
+        '${ids.roomOne}', 'Fictional Guest', '+255700000001',
+        '${reservationIn}', '${reservationOut}', '40000000-0000-4000-8000-000000000002'
+      ) as id
+    `
+    const reservation = await database.query<{ id: string }>(reservationSql)
+    const repeatedReservation = await database.query<{ id: string }>(reservationSql)
+    expect(repeatedReservation.rows[0].id).toBe(reservation.rows[0].id)
+    const contactCount = await database.query<{ count: number }>(`
+      select count(*)::int as count from public.reservation_contacts
+    `)
+    expect(contactCount.rows[0].count).toBe(1)
+
+    await expectSqlError(database, `
+      select public.create_reservation(
+        '${ids.roomOne}', 'Another Guest', null, '${reservationIn}', '${reservationOut}',
+        '40000000-0000-4000-8000-000000000003'
+      )
+    `, 'already reserved')
+    await expectSqlError(database, `
+      select public.create_reservation(
+        '${ids.roomOtherLodge}', 'Cross Tenant', null, '${reservationIn}', '${reservationOut}',
+        '40000000-0000-4000-8000-000000000004'
+      )
+    `, 'Forbidden')
+
+    await expectSqlError(database, `
+      select * from public.check_in_with_payment(
+        '${ids.roomOne}', 'Blocked Guest', null, 'NIDA', 'ID-1', null, 'TZ', null, 45,
+        '40000000-0000-4000-8000-000000000005', 100, 'Cash',
+        '40000000-0000-4000-8000-000000000006'
+      )
+    `, 'reserved')
+    const failedCheckIn = await database.query<{
+      guests: number
+      stays: number
+      room_status: string
+    }>(`
+      select
+        (select count(*)::int from public.guests) as guests,
+        (select count(*)::int from public.stays) as stays,
+        (select status from public.rooms where id = '${ids.roomOne}') as room_status
+    `)
+    expect(failedCheckIn.rows[0]).toEqual({ guests: 0, stays: 0, room_status: 'Available' })
+
+    await expectSqlError(database, `
+      select public.create_internal_receipt(
+        '00000000-0000-4000-8000-000000000000',
+        '40000000-0000-4000-8000-000000000012'
+      )
+    `, 'Forbidden')
+
+    await expectSqlError(database, `
+      select * from public.check_in_with_payment(
+        '${ids.roomAtomicFailure}', 'Rollback Guest', null, 'NIDA', 'ROLLBACK-ID',
+        null, 'Tanzania', null, 1, '40000000-0000-4000-8000-000000000013',
+        5000, 'Cash', '40000000-0000-4000-8000-000000000014'
+      )
+    `, 'Invalid payment amount')
+    const atomicRollback = await database.query<{
+      guests: number
+      stays: number
+      payments: number
+      room_status: string
+    }>(`
+      select
+        (select count(*)::int from public.guests) as guests,
+        (select count(*)::int from public.stays) as stays,
+        (select count(*)::int from public.payments) as payments,
+        (select status from public.rooms where id = '${ids.roomAtomicFailure}') as room_status
+    `)
+    expect(atomicRollback.rows[0]).toEqual({
+      guests: 0,
+      stays: 0,
+      payments: 0,
+      room_status: 'Available'
+    })
+
+    const checkInSql = `
+      select * from public.check_in_with_payment(
+        '${ids.roomTwo}', 'Fictional Guest', '+255700000002', 'NIDA', 'TEST-ID-002',
+        'Dar es Salaam', 'Tanzania', 'Business', 2, '40000000-0000-4000-8000-000000000007',
+        1000, 'Cash', '40000000-0000-4000-8000-000000000008'
+      )
+    `
+    const checkIn = await database.query<{ stay_id: string; payment_id: string }>(checkInSql)
+    const repeatedCheckIn = await database.query<{ stay_id: string; payment_id: string }>(checkInSql)
+    expect(repeatedCheckIn.rows[0]).toEqual(checkIn.rows[0])
+    const stay = await database.query<{ expected_out: Date }>(`
+      select expected_out from public.stays where id = $1
+    `, [checkIn.rows[0].stay_id])
+    const extendedOut = new Date(stay.rows[0].expected_out.getTime() + 86_400_000).toISOString()
+    const extendStaySql = `
+      select public.extend_stay(
+        '${checkIn.rows[0].stay_id}', '${extendedOut}',
+        '40000000-0000-4000-8000-000000000015'
+      ) as id
+    `
+    const extension = await database.query<{ id: string }>(extendStaySql)
+    const repeatedExtension = await database.query<{ id: string }>(extendStaySql)
+    expect(repeatedExtension.rows[0].id).toBe(extension.rows[0].id)
+    await expectSqlError(database, `
+      select public.create_reservation(
+        '${ids.roomTwo}', 'Overlapping Guest', null, '${stay.rows[0].expected_out.toISOString()}',
+        '${new Date(Date.parse(extendedOut) + 86_400_000).toISOString()}',
+        '40000000-0000-4000-8000-000000000016'
+      )
+    `, 'already reserved')
+
+    const paymentId = checkIn.rows[0].payment_id
+    const refund = await database.query<{ id: string }>(`
+      select public.request_refund(
+        '${paymentId}', 500, 'GOODWILL', '40000000-0000-4000-8000-000000000009'
+      ) as id
+    `)
+    await expectSqlError(database, `
+      select public.request_refund(
+        '${paymentId}', 600, 'OTHER', '40000000-0000-4000-8000-000000000010'
+      )
+    `, 'refundable balance')
+    await expectSqlError(database, `
+      select public.authorize_refund('${refund.rows[0].id}')
+    `, 'Forbidden')
+
+    const shiftClose = await database.query<{
+      expected_cash: number
+      difference: number
+    }>(`select * from public.close_staff_shift('${shift.rows[0].id}', 1100)`)
+    expect(Number(shiftClose.rows[0].expected_cash)).toBe(1100)
+    expect(Number(shiftClose.rows[0].difference)).toBe(0)
+
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.owner])
+    const ownerContacts = await database.query<{ count: number }>(`
+      select count(*)::int as count from public.reservation_contacts
+    `)
+    expect(ownerContacts.rows[0].count).toBe(0)
+    const ownerGuests = await database.query<{ count: number }>(`
+      select count(*)::int as count from public.guests
+    `)
+    expect(ownerGuests.rows[0].count).toBe(0)
+    const ownerOtherLodge = await database.query<{ count: number }>(`
+      select count(*)::int as count from public.rooms where lodge_id = $1
+    `, [ids.lodgeTwo])
+    expect(ownerOtherLodge.rows[0].count).toBe(0)
+    await database.query(`select public.authorize_refund($1)`, [refund.rows[0].id])
+    const authorizedRefund = await database.query<{ status: string }>(`
+      select status from public.refunds where id = $1
+    `, [refund.rows[0].id])
+    expect(authorizedRefund.rows[0].status).toBe('AUTHORIZED')
+    await database.query(`
+      select public.record_expense(
+        250, 'SUPPLIES', 'Fictional test expense', current_date,
+        '40000000-0000-4000-8000-000000000011'
+      )
+    `)
+    const financialLedger = await database.query<{ entry_type: string; amount: number }>(`
+      select entry_type, amount from public.revenue_ledger order by entry_type
+    `)
+    expect(financialLedger.rows.map((row) => [row.entry_type, Number(row.amount)])).toEqual([
+      ['EXPENSE', -250],
+      ['PAYMENT', 1000]
+    ])
+    await database.query(`
+      insert into storage.objects(bucket_id, name)
+      values ('lodge-documents', '${ids.lodgeOne}/test-document.pdf')
+    `)
+    await expectSqlError(database, `
+      insert into storage.objects(bucket_id, name)
+      values ('lodge-documents', '${ids.lodgeTwo}/cross-tenant.pdf')
+    `, 'row-level security')
+    const receipt = await database.query<{ id: string }>(`
+      select public.create_internal_receipt(
+        '${paymentId}', '40000000-0000-4000-8000-000000000012'
+      ) as id
+    `)
+    const receiptState = await database.query<{ status: string; internal: boolean }>(`
+      select status, receipt_code like 'INTERNAL-%' as internal
+      from public.receipts where id = $1
+    `, [receipt.rows[0].id])
+    expect(receiptState.rows[0]).toEqual({ status: 'INTERNAL_ONLY', internal: true })
+
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.owner])
+    await database.query(`
+      select public.owner_set_staff_access('${ids.lodgeOne}', '${ids.receptionist}', false, 'Security test revocation')
+    `)
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.receptionist])
+    const revokedStaffRooms = await database.query<{ count: number }>(`
+      select count(*)::int as count from public.rooms
+    `)
+    expect(revokedStaffRooms.rows[0].count).toBe(0)
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.owner])
+    await database.query(`
+      select public.owner_set_staff_access('${ids.lodgeOne}', '${ids.receptionist}', true, 'Security test restoration')
+    `)
+
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.council])
+    await database.query(`select public.create_inspection($1, 'Routine fictional inspection')`, [ids.lodgeOne])
+    const councilGuests = await database.query<{ count: number }>(`
+      select count(*)::int as count from public.guests
+    `)
+    expect(councilGuests.rows[0].count).toBe(0)
+    const councilLodges = await database.query<{ id: string }>(`
+      select id from public.lodges
+    `)
+    expect(councilLodges.rows.map((row) => row.id)).toEqual([ids.lodgeOne])
+    const councilDashboard = await database.query<{ lodge_id: string }>(`
+      select lodge_id from public.dashboard('2020-01-01T00:00:00Z', '2035-01-01T00:00:00Z')
+    `)
+    expect(councilDashboard.rows.map((row) => row.lodge_id)).toEqual([ids.lodgeOne])
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.assignedCouncil])
+    const unassignedCouncilLodges = await database.query<{ id: string }>(`
+      select id from public.lodges
+    `)
+    expect(unassignedCouncilLodges.rows).toEqual([])
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.council])
+    await expectSqlError(database, `
+      insert into storage.objects(bucket_id, name)
+      values ('inspection-documents', '${ids.lodgeTwo}/cross-tenant.pdf')
+    `, 'row-level security')
+    await expectSqlError(database, `
+      select * from public.calculate_municipal_levy('${ids.lodgeOne}', date_trunc('month', current_date)::date, 1000)
+    `, 'No verified statutory rate')
+
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.tra])
+    await database.query(`
+      select public.create_audit_notice('${ids.lodgeOne}', 'TURNOVER_REVIEW', 'AUD-0001', 'MISSING_RETURN')
+    `)
+    const traGuests = await database.query<{ count: number }>(`
+      select count(*)::int as count from public.guests
+    `)
+    expect(traGuests.rows[0].count).toBe(0)
+    const traLodges = await database.query<{ id: string }>(`
+      select id from public.lodges
+    `)
+    expect(traLodges.rows.map((row) => row.id)).toEqual([ids.lodgeOne])
+
+    await database.exec('reset role')
+    const anonymousFunction = await database.query<{ can_execute: boolean }>(`
+      select has_function_privilege('anon','public.create_audit_notice(uuid,text,text,text)','EXECUTE') as can_execute
+    `)
+    expect(anonymousFunction.rows[0].can_execute).toBe(false)
+
+    await database.exec('set role authenticated')
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.admin])
+    await database.query(`select set_config('request.jwt.claims', $1, false)`, [
+      JSON.stringify({ sub: ids.admin, aal: 'aal1' })
+    ])
+    await expectSqlError(database, 'select public.admin_dashboard()', 'MFA')
+    await expectSqlError(database, `
+      select public.admin_create_government_institution('Unverified Office', 'COUNCIL', 'Test')
+    `, 'MFA')
+
+    await database.query(`select set_config('request.jwt.claims', $1, false)`, [
+      JSON.stringify({ sub: ids.admin, aal: 'aal2' })
+    ])
+    const dashboard = await database.query<{ value: Record<string, unknown> }>(`
+      select public.admin_dashboard() as value
+    `)
+    expect(dashboard.rows[0].value.total_users).toBe(9)
+    expect(dashboard.rows[0].value.government_accounts).toBe(2)
+    expect(dashboard.rows[0].value.database_health).toBe('ok')
+    const adminGuestRows = await database.query<{ count: number }>(`
+      select count(*)::int as count from public.guests
+    `)
+    const adminPaymentRows = await database.query<{ count: number }>(`
+      select count(*)::int as count from public.payments
+    `)
+    expect(adminGuestRows.rows[0].count).toBe(0)
+    expect(adminPaymentRows.rows[0].count).toBe(0)
+    const newInstitution = await database.query<{ id: string }>(`
+      select public.admin_create_government_institution(
+        'Unverified Office', 'COUNCIL', 'Create pending institution for verification'
+      ) as id
+    `)
+    const institutionBeforeVerification = await database.query<{ verified: boolean; active: boolean }>(`
+      select verified, active from public.government_institutions where id = $1
+    `, [newInstitution.rows[0].id])
+    expect(institutionBeforeVerification.rows[0]).toEqual({ verified: false, active: false })
+    await database.query(`
+      select public.admin_verify_government_institution($1, true, true, 'Verified by authorized administrator')
+    `, [newInstitution.rows[0].id])
+    const institutionAfterVerification = await database.query<{ verified: boolean; active: boolean }>(`
+      select verified, active from public.government_institutions where id = $1
+    `, [newInstitution.rows[0].id])
+    expect(institutionAfterVerification.rows[0]).toEqual({ verified: true, active: true })
+    await expectSqlError(database, `
+      select public.admin_create_jurisdiction(
+        '60000000-0000-4000-8000-000000000003', 'DISTRICT', 'Invalid District', null, 'Invalid parent test'
+      )
+    `, 'parent level is invalid')
+    const newRegion = await database.query<{ id: string }>(`
+      select public.admin_create_jurisdiction(
+        null, 'REGION', 'New Test Region', 'NEW-TEST', 'Create test region'
+      ) as id
+    `)
+    const newRegionState = await database.query<{ level: string; name: string; active: boolean }>(`
+      select level, name, active from public.geographic_jurisdictions where id = $1
+    `, [newRegion.rows[0].id])
+    expect(newRegionState.rows[0]).toEqual({ level: 'REGION', name: 'New Test Region', active: true })
+    await expectSqlError(database, `
+      select public.admin_assign_lodge_jurisdiction(
+        '${ids.lodgeTwo}', '60000000-0000-4000-8000-000000000007', 'Mismatched ward assignment'
+      )
+    `, 'must match an active configured ward')
+    await database.query(`
+      select public.admin_assign_lodge_jurisdiction(
+        '${ids.lodgeTwo}', '60000000-0000-4000-8000-000000000008', 'Verified matching ward assignment'
+      )
+    `)
+
+    const applicationId = '50000000-0000-4000-8000-000000000001'
+    await database.exec('reset role')
+    await database.exec(`
+      insert into public.owner_registration_applications(
+        id, applicant_id, owner_name, email, phone, lodge_name, region, district,
+        council, ward, tin, license_no, status, request_id
+      ) values (
+        '${applicationId}', '${ids.ownerApplicant}', 'Pending Owner', 'pending@example.test',
+        '+255700000009', 'Approved Test Lodge', 'Test Region', 'Test District',
+        'Test Council', 'Central', '900-111-003', 'TEST-003', 'PENDING_APPROVAL',
+        '50000000-0000-4000-8000-000000000002'
+      );
+      insert into public.business_verification_documents(
+        application_id, applicant_id, document_kind, object_name, verification_status, request_id
+      ) values
+        ('${applicationId}', '${ids.ownerApplicant}', 'BUSINESS_LICENSE', '${ids.ownerApplicant}/license.pdf', 'VERIFIED', '50000000-0000-4000-8000-000000000003'),
+        ('${applicationId}', '${ids.ownerApplicant}', 'TIN_CERTIFICATE', '${ids.ownerApplicant}/tin.pdf', 'VERIFIED', '50000000-0000-4000-8000-000000000004');
+      insert into storage.objects(bucket_id,name) values
+        ('owner-registration-documents','${ids.ownerApplicant}/unregistered.pdf'),
+        ('owner-registration-documents','${ids.ownerApplicant}/license.pdf');
+    `)
+    await database.exec('set role authenticated')
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.ownerApplicant])
+    const removableObject = await database.query<{ name: string }>(`
+      delete from storage.objects
+      where name = '${ids.ownerApplicant}/unregistered.pdf'
+      returning name
+    `)
+    expect(removableObject.rows.map((row) => row.name)).toEqual([`${ids.ownerApplicant}/unregistered.pdf`])
+    const retainedDocument = await database.query<{ name: string }>(`
+      delete from storage.objects
+      where name = '${ids.ownerApplicant}/license.pdf'
+      returning name
+    `)
+    expect(retainedDocument.rows).toEqual([])
+    await database.exec('set role authenticated')
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.admin])
+    await database.query(`select set_config('request.jwt.claims', $1, false)`, [
+      JSON.stringify({ sub: ids.admin, aal: 'aal2' })
+    ])
+    const approvedApplication = await database.query<{ lodge_id: string }>(`
+      select public.review_owner_application('${applicationId}', 'APPROVE', 'Verified documents') as lodge_id
+    `)
+    const ownerApproval = await database.query<{ status: string; lodge_id: string | null; jurisdiction_id: string | null }>(`
+      select p.account_status as status, p.lodge_id, l.jurisdiction_id
+      from public.profiles p left join public.lodges l on l.id = p.lodge_id
+      where p.user_id = $1
+    `, [ids.ownerApplicant])
+    expect(ownerApproval.rows[0]).toEqual({
+      status: 'ACTIVE',
+      lodge_id: approvedApplication.rows[0].lodge_id,
+      jurisdiction_id: '60000000-0000-4000-8000-000000000007'
+    })
+    const ownerMembership = await database.query<{ count: number }>(`
+      select count(*)::int as count from public.lodge_memberships
+      where user_id = $1 and lodge_id = $2 and membership_role = 'LODGE_OWNER'
+    `, [ids.ownerApplicant, approvedApplication.rows[0].lodge_id])
+    expect(ownerMembership.rows[0].count).toBe(1)
+
+    await database.query(`
+      select public.admin_set_account_status($1, 'SUSPENDED', 'Security test suspension')
+    `, [ids.receptionist])
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.receptionist])
+    await database.query(`select set_config('request.jwt.claims', $1, false)`, [
+      JSON.stringify({ sub: ids.receptionist, aal: 'aal1' })
+    ])
+    const suspendedRoomAccess = await database.query<{ count: number }>(`
+      select count(*)::int as count from public.rooms
+    `)
+    expect(suspendedRoomAccess.rows[0].count).toBe(0)
+    await database.query(`select set_config('request.jwt.claim.sub', $1, false)`, [ids.admin])
+    await database.query(`select set_config('request.jwt.claims', $1, false)`, [
+      JSON.stringify({ sub: ids.admin, aal: 'aal2' })
+    ])
+    await database.query(`
+      select public.admin_set_account_status($1, 'ACTIVE', 'Restore after access test')
+    `, [ids.receptionist])
+    await expectSqlError(database, `
+      select public.admin_set_account_status('${ids.admin}', 'SUSPENDED', 'Last admin protection')
+    `, 'last active system administrator')
+  }, 30_000)
+})
+
+async function expectSqlError(database: PGlite, sql: string, message: string) {
+  let errorMessage = ''
+  try {
+    await database.query(sql)
+  } catch (error) {
+    errorMessage = error instanceof Error ? error.message : String(error)
+  }
+  expect(errorMessage).toContain(message)
+}

@@ -7,16 +7,22 @@ type Table<Row> = {
   Relationships: []
 }
 
+type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[]
+
 export interface Database {
   public: {
     Tables: {
       lodges: Table<{
         id: string; name: string; region: string; district: string; council: string
         ward: string; tin: string; vrn: string | null; license_no: string
+        status: string; jurisdiction_id: string | null
       }>
       profiles: Table<{
         user_id: string; role: Role; lodge_id: string | null
         council: string | null; ward: string | null; region: string | null
+        account_status: string; email: string | null; email_verified: boolean
+        full_name: string | null; phone: string | null; employee_number: string | null
+        district: string | null; created_by: string | null; created_at: string; updated_at: string
       }>
       rooms: Table<{
         id: string; lodge_id: string; number: string; room_type: string
@@ -54,6 +60,171 @@ export interface Database {
       integration_events: Table<{
         id: string; lodge_id: string; provider: string; status: string; created_at: string
       }>
+      staff_members: Table<{
+        id: string; lodge_id: string; user_id: string; job_title: string; active: boolean
+        created_at: string; updated_at: string
+      }>
+      reservations: Table<{
+        id: string; lodge_id: string; room_id: string; check_in: string; expected_out: string
+        rate: number; status: string; created_by: string; request_id: string
+        created_at: string; updated_at: string
+      }>
+      reservation_contacts: Table<{
+        reservation_id: string; lodge_id: string; guest_name: string; phone: string | null
+        created_at: string
+      }>
+      stay_extensions: Table<{
+        id: string; lodge_id: string; stay_id: string; previous_expected_out: string
+        new_expected_out: string; added_nights: number; created_by: string
+        request_id: string; created_at: string
+      }>
+      room_tasks: Table<{
+        id: string; lodge_id: string; room_id: string; task_type: string; status: string
+        description: string; created_by: string; assigned_to: string | null
+        completed_at: string | null; request_id: string; created_at: string; updated_at: string
+      }>
+      payment_adjustments: Table<{
+        id: string; lodge_id: string; payment_id: string; amount_delta: number
+        reason_code: string; status: string; requested_by: string; reviewed_by: string | null
+        request_id: string; created_at: string; reviewed_at: string | null
+      }>
+      refunds: Table<{
+        id: string; lodge_id: string; payment_id: string; amount: number; reason: string
+        status: string; requested_by: string; authorized_by: string | null; request_id: string
+        created_at: string; updated_at: string; authorized_at: string | null
+      }>
+      receipts: Table<{
+        id: string; lodge_id: string; payment_id: string; receipt_code: string; status: string
+        created_by: string; request_id: string; created_at: string
+      }>
+      staff_shifts: Table<{
+        id: string; lodge_id: string; user_id: string; opened_at: string; closed_at: string | null
+        opening_cash: number; expected_cash: number | null; counted_cash: number | null
+        difference: number | null; request_id: string; created_at: string; updated_at: string
+      }>
+      expenses: Table<{
+        id: string; lodge_id: string; amount: number; category: string; description: string
+        incurred_on: string; created_by: string; request_id: string; created_at: string
+      }>
+      revenue_ledger: Table<{
+        id: number; lodge_id: string; entry_type: string; source_id: string
+        amount: number; recorded_at: string
+      }>
+      municipal_levy_assessments: Table<{
+        id: string; lodge_id: string; period_start: string; declared_turnover: number
+        applied_rate: number; calculated_amount: number; legal_source: string; status: string
+        created_by: string; request_id: string; created_at: string
+      }>
+      municipal_levy_collections: Table<{
+        id: string; lodge_id: string; assessment_id: string; amount: number
+        reference: string; status: string; recorded_by: string; request_id: string; created_at: string
+      }>
+      compliance_records: Table<{
+        id: string; lodge_id: string; record_type: string; period_start: string | null
+        period_end: string | null; status: string; reference: string | null
+        created_by: string | null; created_at: string; updated_at: string
+      }>
+      audit_notices: Table<{
+        id: string; lodge_id: string; issuing_officer: string; notice_type: string
+        reference: string; reason_code: string; status: string
+        created_at: string; updated_at: string
+      }>
+      notifications: Table<{
+        id: string; user_id: string; lodge_id: string | null; title: string
+        body: string; read_at: string | null; created_at: string; updated_at: string
+      }>
+      lodge_documents: Table<{
+        id: string; lodge_id: string; bucket_id: string; object_name: string
+        document_kind: string; uploaded_by: string; created_at: string
+      }>
+      geographic_jurisdictions: Table<{
+        id: string; parent_id: string | null; level: string; name: string; code: string | null
+        active: boolean; created_at: string
+      }>
+      government_institutions: Table<{
+        id: string; name: string; institution_type: string; verified: boolean; active: boolean
+        verified_by: string | null; verified_at: string | null; created_at: string
+      }>
+      government_officer_assignments: Table<{
+        id: string; user_id: string; institution_id: string; jurisdiction_id: string
+        employee_number: string; job_title: string; active: boolean
+        verified_by: string | null; verified_at: string | null; created_at: string
+      }>
+      tra_offices: Table<{
+        id: string; name: string; region: string; district: string | null
+        active: boolean; created_at: string
+      }>
+      tra_officer_assignments: Table<{
+        id: string; user_id: string; office_id: string; jurisdiction_id: string | null
+        employee_number: string; job_title: string; active: boolean
+        verified_by: string | null; verified_at: string | null; created_at: string
+      }>
+      lodge_ownership: Table<{
+        lodge_id: string; owner_user_id: string; status: string
+        verified_by: string | null; verified_at: string | null; created_at: string
+      }>
+      lodge_memberships: Table<{
+        lodge_id: string; user_id: string; membership_role: string; status: string
+        assigned_by: string | null; created_at: string; updated_at: string
+      }>
+      permissions: Table<{ permission_key: string; description: string }>
+      role_permissions: Table<{ role: Role; permission_key: string }>
+      user_permissions: Table<{
+        user_id: string; permission_key: string; granted_by: string; reason: string; created_at: string
+      }>
+      user_invitations: Table<{
+        id: string; email: string; intended_role: Role; lodge_id: string | null; created_by: string
+        auth_user_id: string | null; status: string; idempotency_key: string
+        request_fingerprint: string; expires_at: string; accepted_at: string | null
+        created_at: string
+      }>
+      owner_registration_applications: Table<{
+        id: string; applicant_id: string; owner_name: string; email: string; phone: string
+        lodge_name: string; region: string; district: string; council: string; ward: string
+        street: string | null; tin: string; license_no: string; status: string
+        submitted_at: string | null; reviewed_by: string | null; reviewed_at: string | null
+        review_reason: string | null; created_at: string; updated_at: string
+      }>
+      business_verification_documents: Table<{
+        id: string; application_id: string; applicant_id: string; document_kind: string
+        bucket_id: string; object_name: string; verification_status: string
+        verified_by: string | null; verified_at: string | null; created_at: string
+      }>
+      approval_history: Table<{
+        id: number; application_id: string; actor_id: string; old_status: string | null
+        new_status: string; reason: string; created_at: string
+      }>
+      account_suspension_history: Table<{
+        id: number; user_id: string; actor_id: string; old_status: string
+        new_status: string; reason: string; created_at: string
+      }>
+      application_settings: Table<{
+        setting_key: string; setting_value: Json; updated_by: string | null; updated_at: string
+      }>
+      feature_flags: Table<{
+        flag_key: string; enabled: boolean; description: string
+        updated_by: string | null; updated_at: string
+      }>
+      platform_announcements: Table<{
+        id: string; title: string; body: string; audience: string; active: boolean
+        starts_at: string; ends_at: string | null; created_by: string; created_at: string
+      }>
+      notification_templates: Table<{
+        template_key: string; subject: string; body: string
+        updated_by: string | null; updated_at: string
+      }>
+      system_health_events: Table<{
+        id: number; component: string; component_name: string; status: string
+        details: Json; checked_at: string
+      }>
+      administrative_audit_logs: Table<{
+        id: number; actor_id: string; action: string; target_type: string
+        target_id: string | null; reason: string; details: Json; created_at: string
+      }>
+      system_admin_grant_requests: Table<{
+        id: string; target_user_id: string; requested_by: string; approved_by: string | null
+        reason: string; status: string; created_at: string; reviewed_at: string | null
+      }>
     }
     Views: Record<string, never>
     Functions: {
@@ -63,6 +234,27 @@ export interface Database {
           p_id_number: string; p_residence: string; p_nationality: string
           p_purpose: string; p_nights: number; p_request: string
         }
+        Returns: string
+      }
+      check_in_with_payment: {
+        Args: {
+          p_room: string; p_name: string; p_phone: string | null; p_id_type: string
+          p_id_number: string; p_residence: string | null; p_nationality: string | null
+          p_purpose: string | null; p_nights: number; p_checkin_request: string
+          p_amount: number; p_method: string | null; p_payment_request: string | null
+        }
+        Returns: { stay_id: string; payment_id: string | null }[]
+      }
+      create_reservation: {
+        Args: {
+          p_room: string; p_guest_name: string; p_guest_phone: string | null
+          p_check_in: string; p_expected_out: string; p_request: string
+        }
+        Returns: string
+      }
+      cancel_reservation: { Args: { p_reservation: string }; Returns: undefined }
+      extend_stay: {
+        Args: { p_stay: string; p_new_expected_out: string; p_request: string }
         Returns: string
       }
       record_payment: {
@@ -80,6 +272,121 @@ export interface Database {
       }
       submit_return: {
         Args: { p_lodge: string; p_period: string; p_turnover: number }
+        Returns: string
+      }
+      request_refund: {
+        Args: { p_payment: string; p_amount: number; p_reason: string; p_request: string }
+        Returns: string
+      }
+      authorize_refund: { Args: { p_refund: string }; Returns: undefined }
+      create_internal_receipt: {
+        Args: { p_payment: string; p_request: string }
+        Returns: string
+      }
+      open_staff_shift: { Args: { p_opening_cash: number; p_request: string }; Returns: string }
+      close_staff_shift: {
+        Args: { p_shift: string; p_counted_cash: number }
+        Returns: { shift_id: string; expected_cash: number; counted_cash: number; difference: number }[]
+      }
+      record_expense: {
+        Args: {
+          p_amount: number; p_category: string; p_description: string
+          p_incurred_on: string; p_request: string
+        }
+        Returns: string
+      }
+      calculate_municipal_levy: {
+        Args: { p_lodge: string; p_period: string; p_turnover: number }
+        Returns: { applied_rate: number; calculated_amount: number; legal_source: string }[]
+      }
+      create_inspection: { Args: { p_lodge: string; p_notes: string }; Returns: string }
+      create_audit_notice: {
+        Args: { p_lodge: string; p_notice_type: string; p_reference: string; p_reason_code: string }
+        Returns: string
+      }
+      mark_notification_read: { Args: { p_notification: string }; Returns: undefined }
+      bootstrap_system_admin: {
+        Args: { p_user_id: string; p_email: string; p_full_name: string }
+        Returns: string
+      }
+      assert_admin_mfa: { Args: Record<string, never>; Returns: boolean }
+      assert_lodge_owner: { Args: { p_lodge: string }; Returns: boolean }
+      submit_owner_application: {
+        Args: {
+          p_owner_name: string; p_phone: string; p_lodge_name: string
+          p_region: string; p_district: string; p_council: string; p_ward: string
+          p_street: string | null; p_tin: string; p_license_no: string; p_request: string
+        }
+        Returns: string
+      }
+      register_business_document: {
+        Args: {
+          p_application: string; p_document_kind: string; p_object_name: string; p_request: string
+        }
+        Returns: string
+      }
+      admin_review_business_document: {
+        Args: { p_document_id: string; p_status: string; p_reason: string }
+        Returns: undefined
+      }
+      consume_owner_registration_limit: {
+        Args: { p_email_hash: string; p_network_hash: string }
+        Returns: boolean
+      }
+      admin_create_jurisdiction: {
+        Args: { p_parent: string | null; p_level: string; p_name: string; p_code: string | null; p_reason: string }
+        Returns: string
+      }
+      admin_set_jurisdiction_active: {
+        Args: { p_jurisdiction: string; p_active: boolean; p_reason: string }
+        Returns: undefined
+      }
+      admin_assign_lodge_jurisdiction: {
+        Args: { p_lodge: string; p_jurisdiction: string; p_reason: string }
+        Returns: undefined
+      }
+      admin_create_government_institution: {
+        Args: { p_name: string; p_type: string; p_reason: string }
+        Returns: string
+      }
+      admin_verify_government_institution: {
+        Args: { p_institution: string; p_verified: boolean; p_active: boolean; p_reason: string }
+        Returns: undefined
+      }
+      admin_create_tra_office: {
+        Args: { p_name: string; p_region: string; p_district: string | null; p_reason: string }
+        Returns: string
+      }
+      admin_set_tra_office_active: {
+        Args: { p_office: string; p_active: boolean; p_reason: string }
+        Returns: undefined
+      }
+      owner_set_staff_access: {
+        Args: { p_lodge: string; p_user: string; p_active: boolean; p_reason: string }
+        Returns: undefined
+      }
+      admin_dashboard: { Args: Record<string, never>; Returns: Json }
+      admin_set_account_status: {
+        Args: { p_user_id: string; p_status: string; p_reason: string }
+        Returns: undefined
+      }
+      review_owner_application: {
+        Args: { p_application_id: string; p_decision: string; p_reason: string }
+        Returns: string | null
+      }
+      update_application_setting: {
+        Args: { p_key: string; p_value: Json; p_reason: string }
+        Returns: undefined
+      }
+      update_feature_flag: {
+        Args: { p_key: string; p_enabled: boolean; p_description: string; p_reason: string }
+        Returns: undefined
+      }
+      create_platform_announcement: {
+        Args: {
+          p_title: string; p_body: string; p_audience: string
+          p_starts_at: string | null; p_ends_at: string | null; p_reason: string
+        }
         Returns: string
       }
     }

@@ -2,6 +2,7 @@ node_modules
 dist
 .env
 .env.local
+/supabase/functions/.env
 playwright-report
 test-results
 *.log

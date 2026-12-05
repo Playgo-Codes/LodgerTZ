@@ -1,10 +1,11 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { AuditLog, GuestStay, Lodge, Role, Room } from '../types'
+import type { AccountStatus, AuditLog, GuestStay, Lodge, Role, Room } from '../types'
 import type { AuthProfile } from '../lib/supabase'
 
 interface AppState {
   role: Role | null
+  accountStatus: AccountStatus | null
   authReady: boolean
   authMode: 'demo' | 'supabase' | null
   authError: string | null
@@ -49,6 +50,7 @@ const seedStays: GuestStay[] = [
 
 export const useAppStore = create<AppState>()(persist((set, get) => ({
   role: null,
+  accountStatus: null,
   authReady: false,
   authMode: null,
   authError: null,
@@ -57,16 +59,17 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   rooms: initialRooms,
   stays: seedStays,
   auditLogs: [],
-  loginDemo: (role) => set({ role, lodgeId: 'mlimani', authMode: 'demo', authError: null }),
+  loginDemo: (role) => set({ role, accountStatus: 'ACTIVE', lodgeId: 'mlimani', authMode: 'demo', authError: null }),
   setAuthenticatedProfile: (profile) => set({
     role: profile.role,
-    lodgeId: profile.lodgeId ?? 'mlimani',
+    accountStatus: profile.accountStatus,
+    lodgeId: profile.lodgeId ?? '',
     authMode: 'supabase',
     authError: null
   }),
   setAuthReady: (authReady) => set({ authReady }),
   setAuthError: (authError) => set({ authError }),
-  logout: () => set({ role: null, authMode: null }),
+  logout: () => set({ role: null, accountStatus: null, lodgeId: '', authMode: null }),
   checkIn: (stay) => set((state) => ({
     stays: [...state.stays, stay],
     rooms: state.rooms.map((room) => room.id === stay.roomId ? { ...room, status: 'Occupied' } : room),
@@ -98,6 +101,7 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
     ...currentState,
     ...(persistedState as Partial<AppState>),
     role: null,
+    accountStatus: null,
     authReady: false,
     authMode: null,
     authError: null

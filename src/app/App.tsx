@@ -8,8 +8,19 @@ import type { Role } from '../types'
 import type { Database } from '../types/database'
 import { formatTZS } from '../lib/money'
 import { demoEnabled, fetchAuthProfile, getSupabaseError, isSupabaseConfigured, supabase } from '../lib/supabase'
+import { AdminMfaGate, SystemAdminPortal } from './SystemAdminPortal'
+import { OwnerOnboardingPage, OwnerRegistrationRequestPage, OwnerStaffPage, SetPasswordPage } from './OwnerRegistration'
 
 const roleLinks: Record<Role, { label: string; to: string; icon: typeof LayoutDashboard }[]> = {
+  SYSTEM_ADMIN: [
+    ['Dashboard', '/admin/dashboard', LayoutDashboard], ['Users', '/admin/users', Users],
+    ['Approvals', '/admin/approvals', ClipboardCheck], ['Lodges', '/admin/lodges', Building2],
+    ['Government', '/admin/government', Globe2], ['TRA', '/admin/tra', FileText],
+    ['Permissions', '/admin/permissions', ShieldAlert], ['Locations', '/admin/locations', Search],
+    ['App management', '/admin/app-management', Building2], ['Integrations', '/admin/integrations', WalletCards],
+    ['Notifications', '/admin/notifications', ReceiptText], ['Audit logs', '/admin/audit-logs', FileText],
+    ['System health', '/admin/system-health', BarChart3], ['Settings', '/admin/settings', ClipboardCheck]
+  ].map(([label, to, icon]) => ({ label: String(label), to: String(to), icon: icon as typeof LayoutDashboard })),
   RECEPTIONIST: [
     ['Dashboard', '/reception/dashboard', LayoutDashboard], ['Rooms', '/reception/rooms', BedDouble],
     ['Guest ledger', '/reception/ledger', Users], ['Reservations', '/reception/reservations', ClipboardCheck],
@@ -37,6 +48,7 @@ const roleLinks: Record<Role, { label: string; to: string; icon: typeof LayoutDa
 }
 
 const roleHome: Record<Role, string> = {
+  SYSTEM_ADMIN: '/admin/dashboard',
   RECEPTIONIST: '/reception/dashboard', LODGE_OWNER: '/owner/dashboard',
   COUNCIL_OFFICER: '/council/dashboard', TRA_OFFICER: '/tra/dashboard'
 }
@@ -91,7 +103,9 @@ function LoginPage() {
       try {
         const profile = await fetchAuthProfile(data.user.id)
         setAuthenticatedProfile(profile)
-        navigate(roleHome[profile.role])
+        navigate(profile.role === 'LODGE_OWNER' && profile.accountStatus !== 'ACTIVE'
+          ? '/owner/onboarding'
+          : roleHome[profile.role])
       } catch (profileError) {
         await supabase.auth.signOut()
         throw profileError
@@ -114,7 +128,9 @@ function LoginPage() {
       return
     }
     try {
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(identifier.trim())
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(identifier.trim(), {
+        redirectTo: `${window.location.origin}/set-password`
+      })
       if (resetError) setError(resetError.message)
       else setAuthError('If the account is registered, Supabase will send password recovery instructions.')
     } catch (resetError) {
@@ -135,6 +151,7 @@ function LoginPage() {
           <button className="primary wide" type="submit" disabled={busy || !isSupabaseConfigured}>{busy ? 'Signing in…' : 'Sign in'}</button>
         </form>
         {(error || authError) && <p className="form-error" role="alert">{error || authError}</p>}
+        <p><a href="/register">Register a lodge-owner account</a></p>
         {demoEnabled && <>
           <div className="divider"><span>Quick demo login</span></div>
           <div className="demo-grid">
@@ -153,6 +170,7 @@ function LoginPage() {
 
 function ProtectedLayout({ allowed }: { allowed: Role[] }) {
   const role = useAppStore((s) => s.role)
+  const accountStatus = useAppStore((s) => s.accountStatus)
   const authReady = useAppStore((s) => s.authReady)
   const authMode = useAppStore((s) => s.authMode)
   const authError = useAppStore((s) => s.authError)
@@ -163,7 +181,8 @@ function ProtectedLayout({ allowed }: { allowed: Role[] }) {
   const location = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const [dark, setDark] = useState(localStorage.getItem('ll-theme') === 'dark')
-  const { i18n } = useTranslation()
+  const [adminMfaVerified, setAdminMfaVerified] = useState(false)
+  const { i18n, t } = useTranslation()
 
   useEffect(() => {
     document.documentElement.className = dark ? 'dark' : ''
@@ -171,8 +190,24 @@ function ProtectedLayout({ allowed }: { allowed: Role[] }) {
   if (isSupabaseConfigured && !authReady) return <main className="loading-page">Checking your secure session…</main>
   if (!role) return <Navigate to="/login" replace />
   if (!allowed.includes(role)) return <Navigate to="/unauthorized" replace />
-  const links = roleLinks[role]
-  const title = links.find((link) => location.pathname === link.to)?.label ?? 'Workspace'
+  if (role === 'SYSTEM_ADMIN' && authMode !== 'supabase') return <Navigate to="/login" replace />
+  if (role === 'LODGE_OWNER' && accountStatus && accountStatus !== 'ACTIVE' &&
+    location.pathname !== '/registration-status' && location.pathname !== '/owner/onboarding') {
+    return <Navigate to="/owner/onboarding" replace />
+  }
+  if (role === 'LODGE_OWNER' && accountStatus === 'ACTIVE' && location.pathname === '/owner/onboarding') {
+    return <Navigate to="/owner/dashboard" replace />
+  }
+  if (role === 'SYSTEM_ADMIN' && !adminMfaVerified) {
+    return <AdminMfaGate onVerified={() => setAdminMfaVerified(true)} />
+  }
+  const links = role === 'LODGE_OWNER' && accountStatus && accountStatus !== 'ACTIVE'
+    ? [{ label: 'Registration status', to: '/owner/onboarding', icon: ClipboardCheck }]
+    : roleLinks[role]
+  const localizedLinks = role === 'SYSTEM_ADMIN'
+    ? links.map((link) => ({ ...link, label: t(`adminNav.${link.to.split('/').pop()}`) }))
+    : links
+  const title = localizedLinks.find((link) => location.pathname === link.to)?.label ?? 'Workspace'
   const doLogout = async () => {
     if (authMode === 'supabase' && supabase) {
       const { error } = await supabase.auth.signOut()
@@ -188,14 +223,18 @@ function ProtectedLayout({ allowed }: { allowed: Role[] }) {
 
   if (authMode === 'demo' && !demoEnabled) return <Navigate to="/login" replace />
   if (isSupabaseConfigured && authMode !== 'supabase' && !(authMode === 'demo' && demoEnabled)) return <Navigate to="/login" replace />
+  if (role === 'LODGE_OWNER' && location.pathname === '/owner/onboarding') return <OwnerOnboardingPage />
+  if (role === 'LODGE_OWNER' && location.pathname === '/registration-status') {
+    return <Navigate to="/owner/onboarding" replace />
+  }
 
   return (
     <div className="app-shell">
       {menuOpen && <button className="backdrop" aria-label="Close navigation" onClick={() => setMenuOpen(false)} />}
       <aside className={menuOpen ? 'sidebar open' : 'sidebar'}>
         <div className="brand sidebar-brand"><span className="brand-mark">LL</span><div><b>LodgeLedger</b><em>TZ</em></div><button className="icon-button close-menu" onClick={() => setMenuOpen(false)}><X size={18} /></button></div>
-        <nav>{links.map(({ label, to, icon: Icon }) => <button key={to} className={location.pathname === to ? 'nav-link active' : 'nav-link'} onClick={() => { navigate(to); setMenuOpen(false) }}><Icon size={18} /><span>{label}</span></button>)}</nav>
-        <div className="sidebar-foot"><span className="status-dot" /> Demo workspace active</div>
+        <nav>{localizedLinks.map(({ label, to, icon: Icon }) => <button key={to} className={location.pathname === to ? 'nav-link active' : 'nav-link'} onClick={() => { navigate(to); setMenuOpen(false) }}><Icon size={18} /><span>{label}</span></button>)}</nav>
+        <div className="sidebar-foot"><span className="status-dot" /> {authMode === 'supabase' ? 'Authenticated workspace' : 'Demo workspace active'}</div>
       </aside>
       <main className="workspace">
         <header className="topbar">
@@ -315,6 +354,7 @@ function PortalPage() {
   const setRoomStatus = useAppStore((s) => s.setRoomStatus)
   const location = useLocation()
   const backendMode = isSupabaseConfigured && authMode === 'supabase'
+  const ownerStaffRoute = backendMode && role === 'LODGE_OWNER' && location.pathname === '/owner/staff'
   const dbRoomsQuery = useQuery({
     queryKey: ['supabase-rooms', lodgeId],
     enabled: backendMode && role === 'RECEPTIONIST',
@@ -327,7 +367,7 @@ function PortalPage() {
   })
   const dbStaysQuery = useQuery({
     queryKey: ['supabase-stays', lodgeId],
-    enabled: backendMode && ['RECEPTIONIST', 'LODGE_OWNER'].includes(role ?? ''),
+    enabled: backendMode && !ownerStaffRoute && ['RECEPTIONIST', 'LODGE_OWNER'].includes(role ?? ''),
     queryFn: async () => {
       if (!supabase) throw new Error('Supabase is not configured.')
       const { data, error } = await supabase.from('stays').select('id,lodge_id,room_id,guest_id,check_in,expected_out,check_out,rate,nights').eq('lodge_id', lodgeId).order('check_in', { ascending: false })
@@ -360,7 +400,7 @@ function PortalPage() {
   })
   const dashboardQuery = useQuery({
     queryKey: ['supabase-dashboard', role, lodgeId],
-    enabled: backendMode && (role === 'LODGE_OWNER' || role === 'COUNCIL_OFFICER' || role === 'TRA_OFFICER'),
+    enabled: backendMode && !ownerStaffRoute && (role === 'LODGE_OWNER' || role === 'COUNCIL_OFFICER' || role === 'TRA_OFFICER'),
     queryFn: async () => {
       if (!supabase) throw new Error('Supabase is not configured.')
       const now = new Date()
@@ -372,7 +412,7 @@ function PortalPage() {
   })
   const dbPaymentsQuery = useQuery({
     queryKey: ['supabase-payments', lodgeId],
-    enabled: backendMode && (role === 'RECEPTIONIST' || role === 'LODGE_OWNER'),
+    enabled: backendMode && !ownerStaffRoute && (role === 'RECEPTIONIST' || role === 'LODGE_OWNER'),
     queryFn: async () => {
       if (!supabase) throw new Error('Supabase is not configured.')
       const { data, error } = await supabase.from('payments').select('stay_id,amount,method').eq('lodge_id', lodgeId)
@@ -380,12 +420,20 @@ function PortalPage() {
       return data
     }
   })
+  if (backendMode && role === 'SYSTEM_ADMIN') return <SystemAdminPortal />
+  if (ownerStaffRoute) return <OwnerStaffPage />
   const activeStays = stays.filter((stay) => !stay.checkedOutAt)
   const lodgeStays = activeStays.filter((stay) => stay.lodgeId === lodgeId)
   const revenue = lodgeStays.reduce((sum, stay) => sum + stay.nightlyRateMinor * stay.nights, 0)
   const supportedBackendRoutes: Record<Role, string[]> = {
-    RECEPTIONIST: ['/reception/dashboard', '/reception/rooms', '/reception/ledger', '/reception/payments'],
-    LODGE_OWNER: ['/owner/dashboard', '/owner/guest-ledger', '/owner/revenue'],
+    SYSTEM_ADMIN: [
+      '/admin/dashboard', '/admin/users', '/admin/approvals', '/admin/lodges',
+      '/admin/government', '/admin/tra', '/admin/permissions', '/admin/locations',
+      '/admin/app-management', '/admin/integrations', '/admin/notifications',
+      '/admin/audit-logs', '/admin/system-health', '/admin/settings'
+    ],
+    RECEPTIONIST: ['/reception/dashboard', '/reception/rooms', '/reception/ledger', '/reception/payments', '/reception/reservations', '/reception/shift'],
+    LODGE_OWNER: ['/owner/dashboard', '/owner/guest-ledger', '/owner/revenue', '/owner/staff'],
     COUNCIL_OFFICER: ['/council/dashboard', '/council/lodges'],
     TRA_OFFICER: ['/tra/dashboard', '/tra/taxpayers']
   }
@@ -486,6 +534,13 @@ function PortalPage() {
     return <article className="panel"><div className="panel-head"><h2>Guest ledger</h2><input className="search-input" placeholder="Search fictional guest or room" /></div><div className="table-wrap"><table><thead><tr><th>Guest</th><th>Room</th><th>Nights</th><th>Payment method</th><th>Booked value</th><th>Status</th></tr></thead><tbody>{stays.filter((stay) => stay.lodgeId === lodgeId).map((stay) => <tr key={stay.id}><td><b>{stay.guestName}</b><small>{stay.nationality}</small></td><td>{stay.roomId}</td><td>{stay.nights}</td><td>{stay.method}</td><td>{formatTZS(stay.nightlyRateMinor * stay.nights)}</td><td><span className={stay.checkedOutAt ? 'status needs-cleaning' : 'status occupied'}>{stay.checkedOutAt ? 'Checked out' : 'Active'}</span></td></tr>)}</tbody></table></div></article>
   }
 
+  if (backendMode && role === 'RECEPTIONIST' && location.pathname === '/reception/reservations') {
+    return <SupabaseReservationsPage lodgeId={lodgeId} rooms={dbRoomsQuery.data ?? []} />
+  }
+  if (backendMode && role === 'RECEPTIONIST' && location.pathname === '/reception/shift') {
+    return <SupabaseShiftPage lodgeId={lodgeId} />
+  }
+
   if (role === 'COUNCIL_OFFICER') {
     if (backendMode) {
       const rows = dashboardQuery.data ?? []
@@ -527,6 +582,222 @@ function PortalPage() {
   return <><div className="kpi-grid"><Kpi label="Today's booked revenue" value={formatTZS(revenue)} /><Kpi label="Cash collected" value={formatTZS(lodgeStays.reduce((s, stay) => s + stay.amountPaidMinor, 0))} /><Kpi label="Occupancy" value={`${occupancy}%`} /><Kpi label="ADR" value={formatTZS(occupied ? revenue / occupied : 0)} /><Kpi label="RevPAR" value={formatTZS(rooms.length ? revenue / rooms.length : 0)} /><Kpi label="Illustrative municipal levy" value={formatTZS(revenue * 10 / 100)} accent="Demo assumption only" /></div><article className="panel"><div className="panel-head"><h2>Daily revenue trend</h2><span className="status active-status">Live demo</span></div><div className="chart-bars">{[38, 52, 44, 68, 61, 76, 58].map((value, i) => <div key={i}><span style={{ height: `${value}%` }} /><small>{['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][i]}</small></div>)}</div></article></>
 }
 
+function SupabaseReservationsPage({ lodgeId, rooms }: { lodgeId: string; rooms: SupabaseRoom[] }) {
+  const queryClient = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const requestId = useRef(crypto.randomUUID())
+  const reservationsQuery = useQuery({
+    queryKey: ['supabase-reservations', lodgeId],
+    enabled: Boolean(supabase && lodgeId),
+    queryFn: async () => {
+      if (!supabase) throw new Error('Supabase is not configured.')
+      const { data, error: requestError } = await supabase.from('reservations')
+        .select('id,room_id,check_in,expected_out,rate,status')
+        .eq('lodge_id', lodgeId)
+        .order('check_in', { ascending: true })
+      if (requestError) throw requestError
+      return data
+    }
+  })
+  const reservationIds = (reservationsQuery.data ?? []).map((reservation) => reservation.id)
+  const contactsQuery = useQuery({
+    queryKey: ['supabase-reservation-contacts', lodgeId, reservationIds],
+    enabled: Boolean(supabase && reservationIds.length),
+    queryFn: async () => {
+      if (!supabase) throw new Error('Supabase is not configured.')
+      const { data, error: requestError } = await supabase.from('reservation_contacts')
+        .select('reservation_id,guest_name,phone')
+        .eq('lodge_id', lodgeId)
+        .in('reservation_id', reservationIds)
+      if (requestError) throw requestError
+      return data
+    }
+  })
+
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = event.currentTarget
+    const values = new FormData(form)
+    const roomId = String(values.get('room') ?? '')
+    const guestName = String(values.get('guestName') ?? '').trim()
+    const guestPhone = String(values.get('guestPhone') ?? '').trim()
+    const checkIn = new Date(String(values.get('checkIn') ?? ''))
+    const expectedOut = new Date(String(values.get('expectedOut') ?? ''))
+    if (!roomId || !guestName || !Number.isFinite(checkIn.getTime()) || !Number.isFinite(expectedOut.getTime()) || expectedOut <= checkIn) {
+      setError('Choose a room, enter a guest name, and provide a valid stay period.')
+      return
+    }
+    if (!supabase) {
+      setError('Supabase is not configured.')
+      return
+    }
+
+    setBusy(true)
+    setError(null)
+    try {
+      const { error: requestError } = await supabase.rpc('create_reservation', {
+        p_room: roomId,
+        p_guest_name: guestName,
+        p_guest_phone: guestPhone || null,
+        p_check_in: checkIn.toISOString(),
+        p_expected_out: expectedOut.toISOString(),
+        p_request: requestId.current
+      })
+      if (requestError) throw requestError
+      requestId.current = crypto.randomUUID()
+      form.reset()
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['supabase-reservations', lodgeId] }),
+        queryClient.invalidateQueries({ queryKey: ['supabase-reservation-contacts', lodgeId] })
+      ])
+    } catch (requestError) {
+      setError(getSupabaseError(requestError))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const cancel = async (reservationId: string) => {
+    if (!supabase) {
+      setError('Supabase is not configured.')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const { error: requestError } = await supabase.rpc('cancel_reservation', { p_reservation: reservationId })
+      if (requestError) throw requestError
+      await queryClient.invalidateQueries({ queryKey: ['supabase-reservations', lodgeId] })
+    } catch (requestError) {
+      setError(getSupabaseError(requestError))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const contacts = new Map((contactsQuery.data ?? []).map((contact) => [contact.reservation_id, contact]))
+  const roomNumbers = new Map(rooms.map((room) => [room.id, room.number]))
+  const loadError = reservationsQuery.error ?? contactsQuery.error
+
+  return <><div className="section-heading"><div><p className="eyebrow">Authorized lodge</p><h2>Reservations</h2></div></div>
+    <article className="panel"><h3>New reservation</h3><form onSubmit={(event) => void submit(event)}>
+      <div className="form-grid">
+        <label>Room<select name="room" required defaultValue=""><option value="" disabled>Select room</option>{rooms.filter((room) => room.status !== 'Maintenance').map((room) => <option key={room.id} value={room.id}>{room.number} · {formatTZS(Number(room.rate) * 100)} per night</option>)}</select></label>
+        <label>Guest name<input name="guestName" required maxLength={200} /></label>
+        <label>Phone number<input name="guestPhone" maxLength={32} placeholder="+255" /></label>
+        <label>Check-in<input name="checkIn" type="datetime-local" required /></label>
+        <label>Expected checkout<input name="expectedOut" type="datetime-local" required /></label>
+      </div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {reservationsQuery.error && <p className="form-error" role="alert">{getSupabaseError(reservationsQuery.error)}</p>}
+      <button className="primary" type="submit" disabled={busy || rooms.length === 0}>{busy ? 'Saving…' : 'Create reservation'}</button>
+    </form></article>
+    <article className="panel"><h3>Reservation list</h3>
+      {loadError && <p className="form-error" role="alert">{getSupabaseError(loadError)}</p>}
+      {reservationsQuery.isPending ? <p>Loading reservations…</p> : <div className="table-wrap"><table><thead><tr><th>Guest</th><th>Room</th><th>Check-in</th><th>Expected checkout</th><th>Rate</th><th>Status</th><th></th></tr></thead><tbody>
+        {(reservationsQuery.data ?? []).map((reservation) => {
+          const contact = contacts.get(reservation.id)
+          return <tr key={reservation.id}><td><b>{contact?.guest_name ?? 'Guest'}</b>{contact?.phone && <small>{contact.phone}</small>}</td><td>{roomNumbers.get(reservation.room_id) ?? reservation.room_id.slice(0, 8)}</td><td>{new Date(reservation.check_in).toLocaleString()}</td><td>{new Date(reservation.expected_out).toLocaleString()}</td><td>{formatTZS(Number(reservation.rate) * 100)}</td><td>{reservation.status}</td><td>{reservation.status === 'CONFIRMED' && <button className="secondary" type="button" disabled={busy} onClick={() => void cancel(reservation.id)}>Cancel</button>}</td></tr>
+        })}
+      </tbody></table></div>}
+    </article>
+  </>
+}
+
+function SupabaseShiftPage({ lodgeId }: { lodgeId: string }) {
+  const queryClient = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [result, setResult] = useState<{ expected_cash: number; counted_cash: number; difference: number } | null>(null)
+  const openRequestId = useRef(crypto.randomUUID())
+  const shiftQuery = useQuery({
+    queryKey: ['supabase-open-shift', lodgeId],
+    enabled: Boolean(supabase && lodgeId),
+    queryFn: async () => {
+      if (!supabase) throw new Error('Supabase is not configured.')
+      const { data: userResult, error: userError } = await supabase.auth.getUser()
+      if (userError) throw userError
+      if (!userResult.user) throw new Error('Sign in before managing a staff shift.')
+      const { data, error: requestError } = await supabase.from('staff_shifts')
+        .select('id,opened_at,opening_cash')
+        .eq('lodge_id', lodgeId)
+        .eq('user_id', userResult.user.id)
+        .is('closed_at', null)
+        .maybeSingle()
+      if (requestError) throw requestError
+      return data
+    }
+  })
+
+  const openShift = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = event.currentTarget
+    const openingCash = Number(new FormData(form).get('openingCash'))
+    if (!Number.isSafeInteger(openingCash) || openingCash < 0) {
+      setError('Enter a non-negative whole-number opening cash amount in TZS.')
+      return
+    }
+    if (!supabase) {
+      setError('Supabase is not configured.')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const { error: requestError } = await supabase.rpc('open_staff_shift', {
+        p_opening_cash: openingCash,
+        p_request: openRequestId.current
+      })
+      if (requestError) throw requestError
+      openRequestId.current = crypto.randomUUID()
+      await queryClient.invalidateQueries({ queryKey: ['supabase-open-shift', lodgeId] })
+    } catch (requestError) {
+      setError(getSupabaseError(requestError))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const closeShift = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = event.currentTarget
+    const countedCash = Number(new FormData(form).get('countedCash'))
+    const shift = shiftQuery.data
+    if (!shift || !Number.isSafeInteger(countedCash) || countedCash < 0) {
+      setError('Enter a non-negative whole-number counted cash amount in TZS.')
+      return
+    }
+    if (!supabase) {
+      setError('Supabase is not configured.')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const { data, error: requestError } = await supabase.rpc('close_staff_shift', {
+        p_shift: shift.id,
+        p_counted_cash: countedCash
+      })
+      if (requestError) throw requestError
+      if (!data?.[0]) throw new Error('The shift close operation did not return reconciliation results.')
+      setResult(data[0])
+      await queryClient.invalidateQueries({ queryKey: ['supabase-open-shift', lodgeId] })
+    } catch (requestError) {
+      setError(getSupabaseError(requestError))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <><div className="section-heading"><div><p className="eyebrow">Authorized staff member</p><h2>Cash shift</h2></div></div>
+    {shiftQuery.error && <p className="form-error" role="alert">{getSupabaseError(shiftQuery.error)}</p>}
+    {error && <p className="form-error" role="alert">{error}</p>}
+    {result && <article className="panel"><h3>Shift reconciled</h3><p>Expected cash: {formatTZS(result.expected_cash * 100)}</p><p>Counted cash: {formatTZS(result.counted_cash * 100)}</p><p>Difference: {formatTZS(result.difference * 100)}</p></article>}
+    {shiftQuery.isPending ? <p>Loading shift…</p> : shiftQuery.data ? <article className="panel"><h3>Open shift</h3><p>Opened {new Date(shiftQuery.data.opened_at).toLocaleString()}</p><p>Opening cash: {formatTZS(Number(shiftQuery.data.opening_cash) * 100)}</p><form onSubmit={(event) => void closeShift(event)}><label>Counted cash (TZS)<input name="countedCash" type="number" min="0" step="1" required /></label><button className="primary" type="submit" disabled={busy}>{busy ? 'Closing…' : 'Close and reconcile shift'}</button></form></article> : <article className="panel"><h3>No open shift</h3><form onSubmit={(event) => void openShift(event)}><label>Opening cash (TZS)<input name="openingCash" type="number" min="0" step="1" required defaultValue={0} /></label><button className="primary" type="submit" disabled={busy}>{busy ? 'Opening…' : 'Open shift'}</button></form></article>}
+  </>
+}
+
 function CheckInDrawer({ roomId, lodgeId, onClose, onSubmit }: { roomId: number; lodgeId: string; onClose: () => void; onSubmit: (stay: import('../types').GuestStay) => void }) {
   const rooms = useAppStore((s) => s.rooms)
   const room = rooms.find((item) => item.id === roomId)!
@@ -552,7 +823,6 @@ function CheckInDrawer({ roomId, lodgeId, onClose, onSubmit }: { roomId: number;
 type SupabaseRoom = Database['public']['Tables']['rooms']['Row']
 
 function SupabaseCheckInDrawer({ room, onClose, onComplete }: { room: SupabaseRoom; onClose: () => void; onComplete: () => Promise<void> }) {
-  const queryClient = useQueryClient()
   const checkInRequestId = useRef(crypto.randomUUID())
   const paymentRequestId = useRef(crypto.randomUUID())
   const [nights, setNights] = useState(1)
@@ -574,7 +844,7 @@ function SupabaseCheckInDrawer({ room, onClose, onComplete }: { room: SupabaseRo
     setBusy(true)
     setError(null)
     try {
-      const { data: stayId, error: checkInError } = await supabase.rpc('check_in', {
+      const { data, error: checkInError } = await supabase.rpc('check_in_with_payment', {
         p_room: room.id,
         p_name: String(formData.get('name') ?? '').trim(),
         p_phone: String(formData.get('phone') ?? '').trim(),
@@ -584,25 +854,14 @@ function SupabaseCheckInDrawer({ room, onClose, onComplete }: { room: SupabaseRo
         p_nationality: String(formData.get('nationality') ?? ''),
         p_purpose: String(formData.get('purpose') ?? ''),
         p_nights: nights,
-        p_request: checkInRequestId.current
+        p_checkin_request: checkInRequestId.current,
+        p_amount: paid,
+        p_method: paid > 0 ? String(formData.get('method') ?? '') : null,
+        p_payment_request: paid > 0 ? paymentRequestId.current : null
       })
       if (checkInError) throw checkInError
-      if (paid > 0) {
-        const method = String(formData.get('method') ?? '')
-        const { error: paymentError } = await supabase.rpc('record_payment', {
-          p_stay: stayId,
-          p_amount: paid,
-          p_method: method,
-          p_request: paymentRequestId.current
-        })
-        if (paymentError) {
-          setError(`Guest check-in succeeded, but payment was not recorded. Record the payment separately: ${paymentError.message}`)
-          await Promise.all([
-            queryClient.invalidateQueries({ queryKey: ['supabase-rooms', room.lodge_id] }),
-            queryClient.invalidateQueries({ queryKey: ['supabase-stays', room.lodge_id] })
-          ])
-          return
-        }
+      if (!data?.[0]?.stay_id || (paid > 0 && !data[0].payment_id)) {
+        throw new Error('The check-in transaction did not return the expected stay and payment records.')
       }
       await onComplete()
     } catch (requestError) {
@@ -626,7 +885,11 @@ export default function App() {
     <AuthSync />
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/register" element={<OwnerRegistrationRequestPage />} />
+      <Route path="/set-password" element={<SetPasswordPage />} />
+      <Route path="/registration-status" element={<ProtectedLayout allowed={['LODGE_OWNER']} />} />
       <Route path="/unauthorized" element={<UnauthorizedPage />} />
+      <Route path="/admin/*" element={<ProtectedLayout allowed={['SYSTEM_ADMIN']} />} />
       <Route path="/reception/*" element={<ProtectedLayout allowed={['RECEPTIONIST']} />} />
       <Route path="/owner/*" element={<ProtectedLayout allowed={['LODGE_OWNER']} />} />
       <Route path="/council/*" element={<ProtectedLayout allowed={['COUNCIL_OFFICER']} />} />
