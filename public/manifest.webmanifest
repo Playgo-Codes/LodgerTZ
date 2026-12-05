@@ -1,0 +1,9 @@
+{
+  "name": "LodgeLedger TZ",
+  "short_name": "LodgeLedger",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#102f35",
+  "theme_color": "#087f65",
+  "icons": []
+}
