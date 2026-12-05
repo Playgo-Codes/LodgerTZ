@@ -87,7 +87,7 @@ Supabase lint/security advisors require the platform API (blocked by the same mi
 
 ## CI
 
-GitHub Actions workflow "LodgeLedger TZ CI" (npm ci, lint, typecheck, unit + db + e2e tests, build, audit, plus a new Deno edge-function type-check job) triggered for commit `aff7aec`; run started (in progress at report time). The database tests run on every push and pull request.
+GitHub Actions workflow "LodgeLedger TZ CI" (npm ci, lint, typecheck, unit + db + e2e tests, build, audit, plus a new Deno edge-function type-check job) completed with **success** for both commits on the pull request (`aff7aec` and `e73d77f`). The database tests run on every push and pull request.
 
 ## Git and pull request
 
